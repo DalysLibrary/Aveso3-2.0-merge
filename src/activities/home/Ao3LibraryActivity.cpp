@@ -978,12 +978,21 @@ void Ao3LibraryActivity::renderEntry(RenderLock& lock, int y, const ViewEntry& v
     }
     blockY += 10;
 
+    char chapBuf[16];
+    const uint16_t tot =
+        meta.totalChapters ? meta.totalChapters : (meta.isCompleted ? meta.chapterCount : 0);
+    if (tot > 0) {
+      snprintf(chapBuf, sizeof(chapBuf), "%u/%u", meta.chapterCount, tot);
+    } else {
+      snprintf(chapBuf, sizeof(chapBuf), "%u/?", meta.chapterCount);
+    }
+
     char metaBuf[128];
     if (meta.updatedDate[0] != '\0') {
-      sprintf(metaBuf, "Chapters: %d   Words: %lu   Updated: %s", meta.chapterCount,
+      sprintf(metaBuf, "Chapters: %s   Words: %lu   Updated: %s", chapBuf,
               (unsigned long)meta.wordCount, meta.updatedDate);
     } else {
-      sprintf(metaBuf, "Chapters: %d   Words: %lu", meta.chapterCount,
+      sprintf(metaBuf, "Chapters: %s   Words: %lu", chapBuf,
               (unsigned long)meta.wordCount);
     }
     renderer.drawText(SMALL_FONT_ID, margin, blockY, metaBuf);
@@ -1176,32 +1185,17 @@ void Ao3LibraryActivity::rebuildViewEntries() {
   }
 
   const FilterHashes filterHashes = filterPanel.prepareForRebuild();
-  const SearchFilter search =
-      SearchFilter::from(filterPanel.activeQuery(), filterPanel.activeSearchScope());
+  std::vector<SearchFilter> searchFilters;
+  filterPanel.buildSearchFilters(searchFilters);
   viewEntries.reserve(recordCount);
-
-  bool hideFinished = false;
-  {
-    const char* settingsPath = "/.crosspoint/ao3_settings.json";
-    if (Storage.exists(settingsPath)) {
-      String json = Storage.readFile(settingsPath);
-      if (!json.isEmpty()) {
-        JsonDocument doc;
-        if (!deserializeJson(doc, json)) {
-          hideFinished = doc["hideFinished"] | false;
-        }
-      }
-    }
-  }
 
   CompactIndexRecord rec;
   for (uint16_t i = 0; i < recordCount; i++) {
     if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
     if (rec.flags & 0x01) continue;  // Skip tombstone
-    // Skip finished (never in bookmarks)
-    if (hideFinished && mode_ == Ao3LibraryMode::REGULAR && (rec.flags & 0x02)) continue;
     ViewEntry v = buildViewEntry(rec);
-    if (filterPanel.passesFilter(v, filterHashes) && (!search.active() || search.matches(rec))) {
+    if (filterPanel.passesFilter(v, filterHashes) &&
+        matchesSearchFilters(searchFilters, rec)) {
       viewEntries.push_back(v);
     }
     yield();
