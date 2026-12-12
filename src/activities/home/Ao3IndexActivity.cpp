@@ -37,6 +37,18 @@ namespace {
     return true;
   }
 
+  bool isSkippedAo3RootName(const char* name) {
+    return strcmp(name, "Download again") == 0 || strcmp(name, "Skipped AO3") == 0 ||
+           strcmp(name, "Read") == 0;
+  }
+
+  std::string libraryFullMessage(Ao3LibraryMode mode) {
+    const char* which = "AO3 library";
+    if (mode == Ao3LibraryMode::BOOKMARKS) which = "Bookmarks";
+    else if (mode == Ao3LibraryMode::READ) which = "Repository";
+    return std::string(which) + " full (" + std::to_string(MAX_LIBRARY_BOOKS) + " books).";
+  }
+
 bool isLibraryFull(const char* indexPath = Ao3Paths::MAIN_INDEX) {
   if (!Storage.exists(indexPath)) return false;
   HalFile f;
@@ -214,7 +226,7 @@ void Ao3IndexActivity::runHeapCheck() {
 
       if (!isExistingBook) {
         state = State::ERROR;
-        errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+        errorMessage = libraryFullMessage(libraryMode_);
         return;
       }
     }
@@ -223,7 +235,7 @@ void Ao3IndexActivity::runHeapCheck() {
     // Directory mode: Block immediately if full (no need to waste time scanning folders)
     if (isLibraryFull(targetIndexPath())) {
       state = State::ERROR;
-      errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+      errorMessage = libraryFullMessage(libraryMode_);
       return;
     }
     state = State::DIR_LOAD_SETTINGS;
@@ -259,27 +271,33 @@ void Ao3IndexActivity::loadSettings() {
 
 void Ao3IndexActivity::buildIndexedHashes() {
   indexedHashes.clear();
-  const char* indexPath = targetIndexPath();
-  if (!Storage.exists(indexPath)) return;
+  indexedLiveCount_ = 0;
 
-  HalFile f;
-  if (!Storage.openFileForRead("AO3L", indexPath, f)) return;
-
-  char magic[4];
-  uint8_t version;
-  uint16_t recordCount;
-  if (f.read(magic, 4) == 4 && f.read(&version, 1) == 1 && f.read((uint8_t*)&recordCount, 2) == 2) {
-    f.seek(12); // Seek past header
-    indexedHashes.reserve(recordCount + failedHashes.size() + 16);
-    CompactIndexRecord rec;
-    for (uint16_t i = 0; i < recordCount; i++) {
-      if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
-      if (!(rec.flags & 0x01)) {
-        indexedHashes.push_back(rec.cacheHash);
+  auto appendLive = [this](const char* indexPath, bool countTowardCap) {
+    if (!indexPath || !Storage.exists(indexPath)) return;
+    HalFile f;
+    if (!Storage.openFileForRead("AO3L", indexPath, f)) return;
+    char magic[4];
+    uint8_t version;
+    uint16_t recordCount;
+    if (f.read(magic, 4) == 4 && f.read(&version, 1) == 1 && f.read((uint8_t*)&recordCount, 2) == 2 &&
+        memcmp(magic, "AO3X", 4) == 0 && version == 1) {
+      f.seek(12);
+      CompactIndexRecord rec;
+      for (uint16_t i = 0; i < recordCount; i++) {
+        if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
+        if (!(rec.flags & 0x01)) {
+          indexedHashes.push_back(rec.cacheHash);
+          if (countTowardCap) indexedLiveCount_++;
+        }
       }
     }
-  }
-  f.close();
+    f.close();
+  };
+
+  appendLive(targetIndexPath(), true);
+  // A book already living in the Repository must not be added to the main library again.
+  if (libraryMode_ == Ao3LibraryMode::REGULAR) appendLive(Ao3Paths::READ_INDEX, false);
   std::sort(indexedHashes.begin(), indexedHashes.end());
 }
 
@@ -378,6 +396,14 @@ void Ao3IndexActivity::tickSingleSniffing() {
 }
 
 void Ao3IndexActivity::tickSingleScraping() {
+  const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(targetPath));
+  if (Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash) &&
+      Ao3Paths::indexPathFor(targetPath) != Ao3Paths::READ_INDEX) {
+    state = State::ERROR;
+    errorMessage = "Already in AO3 Repository";
+    requestUpdate(true);
+    return;
+  }
   LOG_INF("AO3I", "single pre  maxAlloc=%u free=%u", (unsigned)ESP.getMaxAllocHeap(),
           (unsigned)ESP.getFreeHeap());
   bool loaded = false;
@@ -472,7 +498,8 @@ void Ao3IndexActivity::tickDirDiscovery() {
     file.getName(name, sizeof(name));
 
     if (file.isDirectory()) {
-      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0) {
+      if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 &&
+          !(relDir.empty() && libraryMode_ != Ao3LibraryMode::BOOKMARKS && isSkippedAo3RootName(name))) {
         childScratch.clear();
         if (!relDir.empty()) {
           childScratch.append(relDir);
@@ -494,7 +521,7 @@ void Ao3IndexActivity::tickDirDiscovery() {
         uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(childScratch));
         if (!std::binary_search(indexedHashes.begin(), indexedHashes.end(), hash)) {
           unindexedCount++;
-          if (indexedHashes.size() + unindexedCount >= MAX_LIBRARY_BOOKS) {
+          if (indexedLiveCount_ + unindexedCount >= MAX_LIBRARY_BOOKS) {
             file.close();
             std::string().swap(dirArena);
             break;
@@ -510,7 +537,7 @@ void Ao3IndexActivity::tickDirDiscovery() {
 void Ao3IndexActivity::startDirIndexing() {
   // Rebuild indexed hashes so books successfully indexed in previous batches are excluded.
   buildIndexedHashes();
-  const size_t liveIndexedCount = indexedHashes.size();
+  const size_t liveIndexedCount = indexedLiveCount_;
   const size_t remainingSlots = (liveIndexedCount < MAX_LIBRARY_BOOKS) ? (MAX_LIBRARY_BOOKS - liveIndexedCount) : 0;
   const size_t targetBatch = std::min(static_cast<size_t>(std::max(batchSize, 0)), remainingSlots);
 
@@ -571,7 +598,8 @@ void Ao3IndexActivity::startDirIndexing() {
       file.getName(name, sizeof(name));
 
       if (file.isDirectory()) {
-        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0) {
+        if (name[0] != '.' && depth < 5 && strcmp(name, "System Volume Information") != 0 && strcmp(name, ".crosspoint") != 0 &&
+          !(relDir.empty() && libraryMode_ != Ao3LibraryMode::BOOKMARKS && isSkippedAo3RootName(name))) {
           childScratch.clear();
           if (!relDir.empty()) {
             childScratch.append(relDir);
@@ -636,7 +664,7 @@ void Ao3IndexActivity::tickDirIndexing() {
 
   if (isLibraryFull(targetIndexPath())) {
     state = State::DIR_COMPLETE;
-    errorMessage = (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? "Bookmarks full (1000 books)." : "AO3 library full (1000 books).";
+    errorMessage = libraryFullMessage(libraryMode_);
     requestUpdate(true);
     return;
   }

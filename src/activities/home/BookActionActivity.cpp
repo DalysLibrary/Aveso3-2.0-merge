@@ -79,6 +79,7 @@ int BookActionActivity::logicalRow(int visual) const {
   if (hasAo3LibraryInfo && isInSeries) { if (visual == idx) return 7; idx++; } // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) { if (visual == idx) return 2; idx++; } // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 8; idx++; } // Bookmark / Remove Bookmark
+  if (hasAo3LibraryInfo && !isAlreadyArchived) { if (visual == idx) return 9; idx++; } // Repository
   if (hasAo3LibraryInfo && !isBookmarked) { if (visual == idx) return 3; idx++; } // Move to Read Folder / Restore
   if (visual == idx)     return 4;                               // Delete
   return -1;
@@ -95,11 +96,12 @@ int BookActionActivity::listCount() const {
 
   int n = 1;                      // Delete always present
   if (isEpub || isXtc)      n++;  // Status
-  if (hasAo3LibraryInfo && !isBookmarked) n++;  // Mark for Later
+  if (hasAo3LibraryInfo)    n++;  // Mark for Later
   if (hasAo3LibraryInfo)    n++;  // Show AO3 Page QR
   if (hasAo3LibraryInfo && isInSeries) n++; // Open AO3 Series
   if (isEpub && !isAlreadyArchived && !isBookmarked) n++;  // Index Book
   if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Bookmark / Remove Bookmark
+  if (hasAo3LibraryInfo && !isAlreadyArchived) n++;  // Move to / Remove from Repository
   if (hasAo3LibraryInfo && !isBookmarked) n++;  // Move to Read Folder / Restore
   return n;
 }
@@ -139,6 +141,8 @@ void BookActionActivity::onEnter() {
   // Bookmarks live under /read too, so they must be told apart before the archive check.
   isBookmarked      = Ao3Paths::isInBookmarks(filePath);
   isAlreadyArchived = Ao3ArchiveHelper::isInReadFolder(filePath) && !isBookmarked;
+  isInReadIndex     = Ao3Librarian::hasLiveHash(
+      Ao3Paths::READ_INDEX, static_cast<uint32_t>(std::hash<std::string>{}(filePath)));
   isEpub = FsHelpers::hasEpubExtension(filePath);
   isXtc  = FsHelpers::hasXtcExtension(filePath);
   
@@ -195,6 +199,7 @@ void BookActionActivity::buildScreen(UiScreen& uiScreen) {
       case 6: rowTitles[i] = "Show AO3 Page QR"; break;
       case 7: rowTitles[i] = "Show Series"; break;
       case 8: rowTitles[i] = isBookmarked ? "Remove Bookmark" : "Bookmark Fic"; break;
+      case 9: rowTitles[i] = isInReadIndex ? "Remove from Repository" : "Move to Repository"; break;
     }
 
     if (logicalRow(i) == 1) {
@@ -246,6 +251,7 @@ bool BookActionActivity::handleButtons() {
     saveStatusIfModified();
     BookActionResult res;
     res.modified  = true;
+    res.archived  = repositoryChanged;
     res.newStatus = currentStatus;
     setResult(ActivityResult(std::move(res)));
     finish();
@@ -524,6 +530,35 @@ void BookActionActivity::activateIndex(int index) {
       break;
     }
 
+    case 9: {
+      const bool wasInRepository = isInReadIndex;
+      std::string keptPath;
+      {
+        RenderLock lock(*this);
+        GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+        saveStatusIfModified();
+        keptPath = wasInRepository ? Ao3ArchiveHelper::removeFromReadIndex(filePath)
+                                   : Ao3ArchiveHelper::moveToReadIndex(filePath);
+        if (!keptPath.empty()) {
+          isInReadIndex = !wasInRepository;
+          repositoryChanged = !repositoryChanged;
+          GUI.drawPopup(renderer, wasInRepository ? "Returned to Library" : "Moved to AO3 Repository");
+          delay(800);
+        }
+      }
+      if (keptPath.empty()) {
+        startActivityForResult(
+            std::make_unique<ConfirmationActivity>(
+                renderer, mappedInput,
+                wasInRepository ? "Cannot Remove from Repository" : "Cannot Move to Repository",
+                "The fic must be indexed and the list not full."),
+            [this](const ActivityResult&) { requestUpdate(true); });
+        break;
+      }
+      requestUpdate(true);
+      break;
+    }
+
     default:
       break;
   }
@@ -550,10 +585,7 @@ void BookActionActivity::saveStatus() {
   }
 
   if (hasAo3LibraryInfo) {
-    bool isNowFinished = (currentStatus == BookStatus::FINISHED);
-    bool wasFinished   = (initialStatus  == BookStatus::FINISHED);
-    if (isNowFinished != wasFinished)
-      Ao3Librarian::setRecordFinished(filePath, isNowFinished);
+    Ao3Librarian::setReadStatus(filePath, currentStatus);
   }
 
   if (currentStatus == BookStatus::MARKED_FOR_LATER) {

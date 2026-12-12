@@ -21,8 +21,9 @@ class Ao3LibraryActivity final : public Activity {
         filterPanel(*this, renderer, mappedInput, mode),
         initialSelectorIndex_(initialSelectorIndex),
         mode_(mode),
-        indexPath_(mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_INDEX
-                                                     : Ao3Paths::MAIN_INDEX) {}
+        indexPath_(mode == Ao3LibraryMode::READ        ? Ao3Paths::READ_INDEX
+                   : mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_INDEX
+                                                       : Ao3Paths::MAIN_INDEX) {}
 
   void onEnter() override;
   void loop() override;

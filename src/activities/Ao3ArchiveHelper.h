@@ -37,4 +37,13 @@ std::string bookmarkFic(const std::string& srcPath);
 // the main index. Returns the restored path, or empty string on failure (nothing is changed).
 std::string restoreBookmark(const std::string& srcPath);
 
+// Copies the live index record into the Repository index and tombstones it in the
+// library or Bookmarks index. The epub file is not moved. Returns srcPath on success
+// (including when it is already in the Repository), or empty string on failure.
+std::string moveToReadIndex(const std::string& srcPath);
+
+// Writes the Repository record back to the library or Bookmarks index and tombstones
+// the Repository copy. The epub file is not moved.
+std::string removeFromReadIndex(const std::string& srcPath);
+
 }

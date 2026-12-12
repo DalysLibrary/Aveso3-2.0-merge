@@ -22,6 +22,7 @@ struct FilterHashes {
   uint8_t explicitFilter;
   uint8_t statusMask;
   bool showFinished;
+  uint8_t readStatusMask;
 };
 
 inline FilterHashes computeFilterHashes(const SortFilterState& state) {
@@ -34,6 +35,7 @@ inline FilterHashes computeFilterHashes(const SortFilterState& state) {
   h.explicitFilter = state.explicitFilter;
   h.statusMask = (state.statusMask & 0x07) ? (state.statusMask & 0x07) : 0x07;
   h.showFinished = state.showFinished;
+  h.readStatusMask = (state.readStatusMask & 0x07) ? (state.readStatusMask & 0x07) : 0x07;
   return h;
 }
 
@@ -54,10 +56,12 @@ class Ao3FilterPanel {
         mappedInput_(mappedInput),
         uiHost_(renderer),
         mode_(mode),
-        indexPath_(mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_INDEX
-                                                     : Ao3Paths::MAIN_INDEX),
-        statePath_(mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_SORT_STATE
-                                                     : Ao3Paths::MAIN_SORT_STATE) {}
+        indexPath_(mode == Ao3LibraryMode::READ        ? Ao3Paths::READ_INDEX
+                   : mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_INDEX
+                                                       : Ao3Paths::MAIN_INDEX),
+        statePath_(mode == Ao3LibraryMode::READ        ? Ao3Paths::READ_SORT_STATE
+                   : mode == Ao3LibraryMode::BOOKMARKS ? Ao3Paths::BOOKMARKS_SORT_STATE
+                                                       : Ao3Paths::MAIN_SORT_STATE) {}
 
   // Lifecycle & persistence
   void configure(FilterMode mode, const std::string& ao3Folder);
@@ -95,7 +99,7 @@ class Ao3FilterPanel {
   bool hasActiveFilter() const { return activeState_.fandom[0] != '\0'; }
   bool hasActiveRatingStatusFilter() const {
     return activeState_.explicitFilter != 0 || (activeState_.statusMask & 0x07) != 0x07 ||
-           !activeState_.showFinished;
+           (activeState_.readStatusMask & 0x07) != 0x07 || !activeState_.showFinished;
   }
 
   // Filtering & sorting helpers for Ao3LibraryActivity::viewEntries
@@ -157,7 +161,7 @@ class Ao3FilterPanel {
 
   static constexpr int kOverlayTopY = 48;
   static constexpr int kBarMargin = 20;
-  static constexpr int kChipCount = 4;
+  static constexpr int kChipCount = 5;
   static constexpr PanelRow kRows[kRowCount] = {
       {16, 40},   // kRowSearch
       {109, 34},  // kRowFandom

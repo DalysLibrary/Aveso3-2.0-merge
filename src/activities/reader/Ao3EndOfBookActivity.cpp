@@ -1,6 +1,7 @@
 #include "Ao3EndOfBookActivity.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <variant>
 
@@ -54,7 +55,6 @@ constexpr int TITLE_TOP_REF = 55;
 constexpr int REF_SCREEN_HEIGHT = 800;
 constexpr int16_t TEXT_SIDE_MARGIN = 30;  // title / series / author / status
 constexpr int16_t AUTHOR_GAP = 15;   // series (or title) -> author
-constexpr int16_t BANNER_LIFT = 12;  // extra space under the kudos banner
 
 // Fits text into at most two wrapped lines. When it overflows, the text is cut
 // on a UTF-8 boundary and ".." is appended. Measuring uses maxLines = 3 so an
@@ -142,8 +142,11 @@ void Ao3EndOfBookActivity::buildActiveRows() {
   }
     if (!archived) {
     activeRows.push_back(ROW_BOOKMARK);
+    activeRows.push_back(ROW_REPOSITORY);
     activeRows.push_back(ROW_ARCHIVE);  // shown greyed out while bookmarked
   }
+  const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(bookPath));
+  inRepository = Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash);
 }
 
 bool Ao3EndOfBookActivity::isRowEnabled(int index) const {
@@ -193,7 +196,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   uiScreen.setContentMarginFromScreen(fui::Insets{
       titleTop,
       0,
-      static_cast<int16_t>(metrics.buttonHintsHeight + theme.spaceMd + BANNER_LIFT),
+      static_cast<int16_t>(metrics.buttonHintsHeight + theme.spaceMd),
       0});
 
   // --- Text roles (size comes from the font slot, weight from the flag) ---
@@ -213,9 +216,9 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   hintStyle.align = fui::TextAlign::Center;
   hintStyle.maxLines = 1;
 
-  fui::TextStyle bannerStyle = theme.smallText;  // 8pt regular, left aligned
-  bannerStyle.align = fui::TextAlign::Left;
-  bannerStyle.maxLines = 3;
+  fui::TextStyle kudosStyle = theme.bodyText;  // same size as the body, centred
+  kudosStyle.align = fui::TextAlign::Center;
+  kudosStyle.maxLines = 3;
 
   auto iconFor = [this](int i) -> fui::BitmapRef {
     switch (activeRows[i]) {
@@ -224,6 +227,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_SERIES:   return fui::bitmapFromIcon(icon_series_fic_32);
       case ROW_UPDATE:   return fui::bitmapFromIcon(icon_update_fic_32);
       case ROW_BOOKMARK: return fui::bitmapFromIcon(isBookmarked ? icon_bookmarkremove_fic_32 : icon_bookmark_fic_32);
+      case ROW_REPOSITORY: return fui::bitmapFromIcon(icon_archive_fic_32);
       case ROW_ARCHIVE:  return fui::bitmapFromIcon(icon_archive_fic_32);
     }
     return {};
@@ -231,23 +235,6 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
 
   fui::TextStyle buttonText = theme.bodyText;  // 10pt regular, left aligned
   buttonText.align = fui::TextAlign::Left;
-
-  // --- Bottom: kudos banner, sized from its measured text ---
-  static const char* const kKudosText = "Remember to leave kudos and a comment on the AO3 story page. :)";
-  const fui::Rect content = uiScreen.body();
-  const fui::Rect bannerArea = content.inset(fui::makeInsets(0, theme.spaceLg, 0, theme.spaceLg));
-  const fui::Insets bannerPad = fui::makeInsets(theme.spaceMd);
-  const fui::Size bannerText = fui::measureWrappedText(
-      target, kKudosText, bannerStyle, static_cast<int16_t>(bannerArea.width - bannerPad.left - bannerPad.right));
-  const int16_t bannerHeight = static_cast<int16_t>(bannerText.height + bannerPad.top + bannerPad.bottom);
-
-  const fui::Rect bottomRect = uiScreen.takeBottom(bannerHeight);
-  const fui::Rect bannerBox{bannerArea.x, bottomRect.y, bannerArea.width, bannerHeight};
-
-  const fui::Paint borderPaint = fui::Paint::solid(fui::Color::Black);
-  target.fill(bannerBox, fui::Paint::dither(fui::Color::LightGray), BUTTON_RADIUS);
-  target.stroke(bannerBox, borderPaint, 1, BUTTON_RADIUS);
-  target.text(bannerBox.inset(bannerPad), kKudosText, bannerStyle);
 
   // --- Measure every block first so the free space can be split evenly ---
   const fui::Rect topArea =
@@ -279,7 +266,10 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   const int16_t statusH = heightOf(statusText, statusStyle);
   const int16_t hintLineH = heightOf(kHintLine1, hintStyle);
   const int16_t hintH = isCompleted ? 0 : static_cast<int16_t>(2 * hintLineH);
-  const int16_t statusBlockH = static_cast<int16_t>(statusH + (isCompleted ? 0 : theme.spaceSm + hintH));
+  static const char* const kKudosText = "Remember to leave kudos and a comment on the AO3 story page. :)";
+  const int16_t kudosH = heightOf(kKudosText, kudosStyle);
+  const int16_t statusBlockH = static_cast<int16_t>(
+      statusH + (isCompleted ? 0 : theme.spaceSm + hintH) + theme.spaceSm + kudosH);
 
   auto labelFor = [this](int i) -> const char* {
     switch (activeRows[i]) {
@@ -287,6 +277,7 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
       case ROW_SERIES:   return "Series";
       case ROW_UPDATE:   return "Update";
       case ROW_BOOKMARK: return isBookmarked ? "Remove B." : "Bookmark";
+      case ROW_REPOSITORY: return inRepository ? "Undo repo" : "Repository";
       case ROW_ARCHIVE:  return "Archive";
       case ROW_GO_HOME:  return "Go Home";
     }
@@ -321,23 +312,22 @@ void Ao3EndOfBookActivity::buildScreen(UiScreen& uiScreen) {
   }
   const int16_t topBlockBottom = y;
 
-  // Status block and buttons share the space between the author line and the
-  // banner: three equal gaps puts the status block midway between the title
-  // block and the buttons, and the buttons midway between the status block
-  // and the banner.
-  int16_t freeSpace = static_cast<int16_t>(bannerBox.y - topBlockBottom - statusBlockH - buttonsH);
+  // Status (including the kudos line) and the buttons share the space under the author.
+  const int16_t bottomLimit = static_cast<int16_t>(body.y + body.height);
+  int16_t freeSpace = static_cast<int16_t>(bottomLimit - topBlockBottom - statusBlockH - buttonsH);
   if (freeSpace < 0) freeSpace = 0;
-  const int16_t gap = static_cast<int16_t>(freeSpace / 3);
+  const int16_t gap = static_cast<int16_t>(freeSpace / 2);
 
-  // --- Status block ---
+  // --- Status block, then the centred kudos line, then Go Home ---
   y = static_cast<int16_t>(topBlockBottom + gap);
   if (isCompleted) {
-    drawLine(statusText, statusStyle, statusH, 0);
+    drawLine(statusText, statusStyle, statusH, theme.spaceSm);
   } else {
     drawLine(statusText, statusStyle, statusH, theme.spaceSm);
     drawLine(kHintLine1, hintStyle, hintLineH, 0);
-    drawLine(kHintLine2, hintStyle, hintLineH, 0);
+    drawLine(kHintLine2, hintStyle, hintLineH, theme.spaceSm);
   }
+  drawLine(kKudosText, kudosStyle, kudosH, 0);
 
   // --- Buttons ---
   int16_t btnY = static_cast<int16_t>(topBlockBottom + gap + statusBlockH + gap);
@@ -544,6 +534,33 @@ void Ao3EndOfBookActivity::activateIndex(int index) {
         break;
       }
       requestUpdate(true);  // redraw in the new state; this also clears the popup
+      break;
+    }
+
+    case ROW_REPOSITORY: {
+      const bool was = inRepository;
+      std::string kept;
+      {
+        RenderLock lock(*this);
+        GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+        kept = was ? Ao3ArchiveHelper::removeFromReadIndex(bookPath)
+                   : Ao3ArchiveHelper::moveToReadIndex(bookPath);
+        if (!kept.empty()) {
+          GUI.drawPopup(renderer, was ? "Returned to Library" : "Moved to AO3 Repository");
+          delay(800);
+          buildActiveRows();
+        }
+      }
+      if (kept.empty()) {
+        startActivityForResult(
+            std::make_unique<ConfirmationActivity>(
+                renderer, mappedInput,
+                was ? "Cannot Remove from Repository" : "Cannot Move to Repository",
+                "The fic must be indexed and the list not full."),
+            [this](const ActivityResult&) { requestUpdate(true); });
+        break;
+      }
+      requestUpdate(true);
       break;
     }
 

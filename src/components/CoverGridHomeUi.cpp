@@ -19,6 +19,7 @@
 #include "icons/blocks.h"
 #include "icons/book.h"
 #include "icons/bookmarkheart.h"
+#include "icons/finished.h"
 #include "icons/folder.h"
 #include "icons/globe.h"
 #include "icons/library.h"
@@ -39,8 +40,8 @@ constexpr int COVER_ROW_EXTRA_HEIGHT = 8;
 
 // Indexed by CoverGridHomeUi::Tab (Next/Prev are drawn as chevrons, not icons).
 constexpr const uint8_t* TAB_ICONS[] = {Ao3libraryIcon, RecentIcon, LibraryIcon, BookmarkheartIcon,
-                                        TransferIcon,   FolderIcon, GlobeIcon,   Settings2Icon,
-                                        BlocksIcon};
+                                        FinishedIcon,   TransferIcon, FolderIcon, GlobeIcon,
+                                        Settings2Icon,  BlocksIcon};
 static_assert(sizeof(TAB_ICONS) / sizeof(TAB_ICONS[0]) == static_cast<size_t>(CoverGridHomeUi::Tab::Next),
               "TAB_ICONS must match the icon tabs in CoverGridHomeUi::Tab");
 
@@ -59,16 +60,17 @@ void drawChevron(const GfxRenderer& r, fui::Rect b, bool right) {
 
 CoverGridHomeUi::Tab CoverGridHomeUi::tabAt(int page, int index, bool opds, bool plugins) {
   using T = Tab;
-  static constexpr T PAGE0[] = {T::Ao3, T::Dashboard, T::Library, T::Bookmarks, T::Transfer, T::Next};
+  static constexpr T PAGE0[] = {T::Ao3, T::Dashboard, T::Library, T::Bookmarks, T::Repository, T::Next};
   if (page == 0) return PAGE0[index];
   if (index == 0) return T::Prev;
-  if (index == 1) return T::Files;
+  if (index == 1) return T::Transfer;
+  if (index == 2) return T::Files;
   if (opds) {
-    if (index == 2) return T::Opds;
-    if (index == 3) return T::Settings;
+    if (index == 3) return T::Opds;
+    if (index == 4) return T::Settings;
     return T::Plugins;
   }
-  if (index == 2) return T::Settings;
+  if (index == 3) return T::Settings;
   return T::Plugins;
 }
 

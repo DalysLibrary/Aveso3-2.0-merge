@@ -34,6 +34,7 @@
 #include "components/icons/ao3library.h"
 #include "components/icons/sendtoaveso3.h"
 #include "components/icons/bookmarkheart.h"
+#include "components/icons/finished.h"
 #include "fontIds.h"
 
 // Internal constants
@@ -79,6 +80,8 @@ const uint8_t* iconForName(UIIcon icon) {
       return GlobeIcon;
     case UIIcon::BookmarkHeart:
       return BookmarkheartIcon;
+    case UIIcon::Repository:
+      return FinishedIcon;
     default:
       return nullptr;
   }

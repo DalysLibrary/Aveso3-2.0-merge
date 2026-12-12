@@ -402,4 +402,47 @@ std::string restoreBookmark(const std::string& srcPath) {
     return dstPath;
 }
 
+std::string moveToReadIndex(const std::string& srcPath) {
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    if (Ao3Librarian::hasLiveHash(Ao3Paths::READ_INDEX, hash)) return srcPath;
+
+    CompactIndexRecord rec;
+    const char* source = nullptr;
+    if (Ao3Librarian::readLiveHash(Ao3Paths::indexPathFor(srcPath), hash, rec)) {
+        source = Ao3Paths::indexPathFor(srcPath);
+    } else if (Ao3Librarian::readLiveHash(Ao3Paths::MAIN_INDEX, hash, rec)) {
+        source = Ao3Paths::MAIN_INDEX;
+    } else if (Ao3Librarian::readLiveHash(Ao3Paths::BOOKMARKS_INDEX, hash, rec)) {
+        source = Ao3Paths::BOOKMARKS_INDEX;
+    } else {
+        return "";
+    }
+    if (!Ao3Librarian::hasRoom(Ao3Paths::READ_INDEX)) return "";
+    rec.cacheHash = hash;
+    rec.flags = static_cast<uint8_t>(rec.flags & ~AO3_FLAG_TOMBSTONE);
+    if (!Ao3Librarian::writeIndexRecord(rec, Ao3Paths::READ_INDEX)) return "";
+    if (!Ao3Librarian::tombstoneHash(source, hash)) {
+        Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, hash);
+        return "";
+    }
+    return srcPath;
+}
+
+std::string removeFromReadIndex(const std::string& srcPath) {
+    const uint32_t hash = static_cast<uint32_t>(std::hash<std::string>{}(srcPath));
+    CompactIndexRecord rec;
+    if (!Ao3Librarian::readLiveHash(Ao3Paths::READ_INDEX, hash, rec)) return "";
+    const char* dest = Ao3Paths::indexPathFor(srcPath);
+    const bool alreadyThere = Ao3Librarian::hasLiveHash(dest, hash);
+    if (!alreadyThere && !Ao3Librarian::hasRoom(dest)) return "";
+    rec.cacheHash = hash;
+    rec.flags = static_cast<uint8_t>(rec.flags & ~AO3_FLAG_TOMBSTONE);
+    if (!Ao3Librarian::writeIndexRecord(rec, dest)) return "";
+    if (!Ao3Librarian::tombstoneHash(Ao3Paths::READ_INDEX, hash)) {
+        if (!alreadyThere) Ao3Librarian::tombstoneHash(dest, hash);
+        return "";
+    }
+    return srcPath;
+}
+
 }

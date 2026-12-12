@@ -16,8 +16,9 @@ struct SortFilterState {
     SortMode sortMode = SortMode::ALPHABETIC;
     bool     ascending = true;
     char     query[32] = {};
-    uint8_t  searchIn = 0;        // 0 = All, 1 = Title, 2 = Author, 3 = Series
+    uint8_t  searchIn = 0;        // 0 = All, 1 = Title, 2 = Author, 3 = Series, 4 = Tags
     uint8_t  explicitFilter = 0;  // 0 = Any, 1 = Explicit Only, 2 = Exclude Explicit
     uint8_t  statusMask = 0x07;   // bit 0 = Completed, bit 1 = WIPs, bit 2 = One-Shots
     bool     showFinished = true;
+    uint8_t  readStatusMask = 0x07;  // bit 0 unread, bit 1 reading, bit 2 finished
 };

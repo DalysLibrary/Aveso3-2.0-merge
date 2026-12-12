@@ -376,11 +376,9 @@ startActivityForResult(
 
         // AO3 Status Sync
         if (currentStatus != menu.status) {
-          const bool crossingFinished = (menu.status == BookStatus::FINISHED) !=
-                                        (currentStatus == BookStatus::FINISHED);
-          if (crossingFinished && epub->hasAo3Info()) {
-            Ao3Librarian::setRecordFinished(bookPath, menu.status == BookStatus::FINISHED);
-            if (menu.status != BookStatus::FINISHED) ao3FinishedRecordWritten = false;
+          if (epub->hasAo3Info()) {
+            Ao3Librarian::setReadStatus(bookPath, menu.status);
+            ao3FinishedRecordWritten = (menu.status == BookStatus::FINISHED);
           }
           currentStatus = menu.status;
           statusManuallySet = true;
@@ -2166,10 +2164,16 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
         currentStatus != BookStatus::NEW_CHAPTER_AVAILABLE) {
       if (spineIndex == 0 && currentPage == 0) {
         if (currentStatus != BookStatus::MARKED_FOR_LATER) {
+          if (currentStatus != BookStatus::START && epub->hasAo3Info()) {
+            Ao3Librarian::setReadStatus(bookPath, BookStatus::START);
+          }
           currentStatus = BookStatus::START;
         }
       } else if (spineIndex >= epub->getSpineItemsCount()) {
         if (epub->hasAo3Info() && !epub->isAo3Completed()) {
+          if (currentStatus != BookStatus::WAITING_FOR_CHAPTER) {
+            Ao3Librarian::setReadStatus(bookPath, BookStatus::WAITING_FOR_CHAPTER);
+          }
           currentStatus = BookStatus::WAITING_FOR_CHAPTER;
           NEW_CHAPTERS_STORE.loadFromFile();
           NEW_CHAPTERS_STORE.removeByPath(bookPath);
@@ -2199,11 +2203,17 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
         currentPage = 0;
         pageCount   = 0;
       } else {
+        if (currentStatus != BookStatus::READING && epub->hasAo3Info()) {
+          Ao3Librarian::setReadStatus(bookPath, BookStatus::READING);
+        }
         currentStatus = BookStatus::READING;
       }
     } else {
       if (!((spineIndex == 0 && currentPage == 0) ||
             spineIndex >= epub->getSpineItemsCount())) {
+        if (currentStatus != BookStatus::READING && epub->hasAo3Info()) {
+          Ao3Librarian::setReadStatus(bookPath, BookStatus::READING);
+        }
         currentStatus = BookStatus::READING;
         ao3FinishedRecordWritten = false;
       }

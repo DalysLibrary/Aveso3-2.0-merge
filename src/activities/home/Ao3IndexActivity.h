@@ -59,6 +59,7 @@ class Ao3IndexActivity final : public Activity, private UiAppHost {
   size_t successCount = 0;
   size_t failureCount = 0;
   size_t unindexedCount = 0;
+  size_t indexedLiveCount_ = 0;  // live records in the target index, not including the Repository skip list
   std::vector<std::string> failedBooks;
   std::vector<uint32_t> failedHashes;  // exclusion only, uncapped
   uint32_t gateBlockKb_ = 0;           // largest block (KB) when the gate tripped
@@ -74,8 +75,9 @@ class Ao3IndexActivity final : public Activity, private UiAppHost {
     if (mode == Ao3IndexMode::SINGLE) {
       return Ao3Paths::indexPathFor(targetPath);
     }
-    return (libraryMode_ == Ao3LibraryMode::BOOKMARKS) ? Ao3Paths::BOOKMARKS_INDEX
-                                                        : Ao3Paths::MAIN_INDEX;
+    if (libraryMode_ == Ao3LibraryMode::BOOKMARKS) return Ao3Paths::BOOKMARKS_INDEX;
+    if (libraryMode_ == Ao3LibraryMode::READ) return Ao3Paths::READ_INDEX;
+    return Ao3Paths::MAIN_INDEX;
   }
 
   void runHeapCheck();

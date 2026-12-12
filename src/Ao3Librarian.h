@@ -6,6 +6,7 @@
 
 #include "Ao3CompactIndexRecord.h"
 #include "Ao3Paths.h"
+#include "BookStatus.h"
 
 class Epub;
 
@@ -68,6 +69,12 @@ class Ao3Librarian {
    */
   static bool tombstoneRecord(const std::string& epubPath);
     static bool setRecordFinished(const std::string& epubPath, bool finished);
+    // Writes bits 6-7 and keeps bit 1 in step with Finished. Looks in the main,
+    // Bookmarks and Repository indexes. Does not move the file.
+    static bool setReadStatus(const std::string& epubPath, BookStatus status);
+    static bool hasLiveHash(const char* indexPath, uint32_t hash);
+    static bool readLiveHash(const char* indexPath, uint32_t hash, CompactIndexRecord& out);
+    static bool tombstoneHash(const char* indexPath, uint32_t hash);
 
   /**
    * @brief Number of live (non-tombstoned) records in an index.

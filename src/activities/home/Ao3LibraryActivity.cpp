@@ -18,6 +18,7 @@
 #include "../../CrossPointState.h"
 #include "../../MappedInputManager.h"
 #include "../../RecentBooksStore.h"
+#include "../../util/Ao3TagText.h"
 #include "../../components/HeaderBackTapTarget.h"
 #include "../../components/UITheme.h"
 #include "../../components/icons/headerIcons.h"
@@ -567,6 +568,12 @@ void Ao3LibraryActivity::loop() {
 
     if (executeManagePanel) {
       if (managePanelRowIndex == 0) {
+        if (mode_ == Ao3LibraryMode::READ) {
+          // Repository is filled by Move to Repository. Do not scan into this index.
+          screenState = ScreenState::LIBRARY;
+          requestUpdate(true);
+          return;
+        }
         // "Index New Books" / "Reindex Bookmarks"
         bool hasFolder = (mode_ == Ao3LibraryMode::BOOKMARKS);
         if (!hasFolder) {
@@ -715,7 +722,9 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
   const char* rawTitle =
       filterPanel.hasActiveFilter()
           ? filterPanel.activeFandom()
-          : (mode_ == Ao3LibraryMode::BOOKMARKS ? "Bookmarked Fics" : "AO3 Library");
+          : (mode_ == Ao3LibraryMode::BOOKMARKS ? "Bookmarked Fics"
+             : mode_ == Ao3LibraryMode::READ    ? "AO3 Repository"
+                                                : "AO3 Library");
 
   const int maxTitleWidth = std::max(0, rightLimit - titleX);
   const std::string headerTitle =
@@ -757,6 +766,11 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
                                 "No bookmarked fics yet.");
       renderer.drawCenteredText(SMALL_FONT_ID, renderer.getScreenHeight() / 2 + 12,
                                 "Bookmark a fic from the hold CONFIRM menu.");
+    } else if (mode_ == Ao3LibraryMode::READ) {
+      renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2 - 12,
+                                "No books in the AO3 Repository yet.");
+      renderer.drawCenteredText(SMALL_FONT_ID, renderer.getScreenHeight() / 2 + 12,
+                                "Use Move to Repository. Files stay put.");
     } else {
       renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2 - 12,
                                 "No AO3 books indexed yet.");
@@ -767,7 +781,9 @@ void Ao3LibraryActivity::renderLibrary(RenderLock& lock) {
     renderer.drawCenteredText(UI_10_FONT_ID, renderer.getScreenHeight() / 2 - 12,
                               "Library index missing or corrupt.");
     renderer.drawCenteredText(SMALL_FONT_ID, renderer.getScreenHeight() / 2 + 12,
-                              mode_ == Ao3LibraryMode::REGULAR
+                              mode_ == Ao3LibraryMode::READ
+                                  ? "Use Move to Repository. Files stay put."
+                                  : mode_ == Ao3LibraryMode::REGULAR
                                   ? "Open a book to recreate it."
                                   : "Press SIDE UP to reindex bookmarks.");
   } else {
@@ -847,15 +863,22 @@ void Ao3LibraryActivity::renderManagePanel() {
 
   // Panel header
   const char* panelTitle =
-      (mode_ == Ao3LibraryMode::BOOKMARKS) ? "Manage Bookmarks" : "Manage AO3 Library";
+      (mode_ == Ao3LibraryMode::BOOKMARKS) ? "Manage Bookmarks"
+      : (mode_ == Ao3LibraryMode::READ)    ? "AO3 Repository"
+                                           : "Manage AO3 Library";
   renderer.drawText(UI_12_FONT_ID, margin + 12, panelY + 22, panelTitle, true, EpdFontFamily::BOLD);
 
-  // Row definitions
+  // Row definitions. Repository has no indexer: books are copied in by an explicit action.
   const char* rowLabels[2] = {
-      (mode_ == Ao3LibraryMode::BOOKMARKS) ? "Index Bookmarks" : "Index New Books", "Settings"};
+      (mode_ == Ao3LibraryMode::BOOKMARKS) ? "Index Bookmarks"
+      : (mode_ == Ao3LibraryMode::READ)    ? "Move to Repository"
+                                           : "Index New Books",
+      "Settings"};
   const char* rowDescs[2] = {(mode_ == Ao3LibraryMode::BOOKMARKS)
                                  ? "Scan bookmarks folder for unindexed epubs"
-                                 : "Scan AO3 folder & find unindexed epubs",
+                                 : (mode_ == Ao3LibraryMode::READ)
+                                       ? "Books are added from the book menu. Files stay put."
+                                       : "Scan AO3 folder & find unindexed epubs",
                              "Set AO3 folder & Filter mode"};
 
   const int firstRowY = panelY + 62;
@@ -1187,6 +1210,16 @@ void Ao3LibraryActivity::rebuildViewEntries() {
   const FilterHashes filterHashes = filterPanel.prepareForRebuild();
   std::vector<SearchFilter> searchFilters;
   filterPanel.buildSearchFilters(searchFilters);
+  bool needsTags = false;
+  for (const auto& sf : searchFilters) {
+    if (sf.active() && (sf.fields == SEARCH_ALL || sf.fields == SEARCH_TAGS)) {
+      needsTags = true;
+      break;
+    }
+  }
+  std::vector<uint32_t> tagHashes;
+  std::vector<uint32_t> tagMasks;
+  if (needsTags) ao3tags::collect(searchFilters, tagHashes, tagMasks);
   viewEntries.reserve(recordCount);
 
   CompactIndexRecord rec;
@@ -1194,8 +1227,15 @@ void Ao3LibraryActivity::rebuildViewEntries() {
     if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) break;
     if (rec.flags & 0x01) continue;  // Skip tombstone
     ViewEntry v = buildViewEntry(rec);
+    uint32_t tagMask = 0;
+    if (needsTags) {
+      const auto it = std::lower_bound(tagHashes.begin(), tagHashes.end(), rec.cacheHash);
+      if (it != tagHashes.end() && *it == rec.cacheHash) {
+        tagMask = tagMasks[static_cast<size_t>(it - tagHashes.begin())];
+      }
+    }
     if (filterPanel.passesFilter(v, filterHashes) &&
-        matchesSearchFilters(searchFilters, rec)) {
+        matchesSearchFilters(searchFilters, rec, tagMask)) {
       viewEntries.push_back(v);
     }
     yield();

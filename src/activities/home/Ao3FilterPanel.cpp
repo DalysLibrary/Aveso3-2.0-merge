@@ -129,6 +129,7 @@ void Ao3FilterPanel::resetFilter() {
   activeState_.explicitFilter = 0;
   activeState_.statusMask = 0x07;
   activeState_.showFinished = true;
+  activeState_.readStatusMask = 0x07;
   activeSavedSearches_.clear();
   pendingSavedSearches_.clear();
   folderTreeFandom_.clear();
@@ -161,6 +162,7 @@ void Ao3FilterPanel::loadState() {
   activeState_.explicitFilter = 0;
   activeState_.statusMask = 0x07;
   activeState_.showFinished = true;
+  activeState_.readStatusMask = 0x07;
   // Bookmarks default to newest-bookmarked first; the regular library stays alphabetical.
   const bool bookmarks = (mode_ == Ao3LibraryMode::BOOKMARKS);
   activeState_.sortMode = bookmarks ? SortMode::DATE_ADDED : SortMode::ALPHABETIC;
@@ -183,6 +185,13 @@ void Ao3FilterPanel::loadState() {
   const uint8_t savedStatus = doc["statusMask"] | 0x07;
   activeState_.statusMask = (savedStatus & 0x07) ? (savedStatus & 0x07) : 0x07;
   activeState_.showFinished = doc["showFinished"] | true;
+  if (!doc["readStatusMask"].isNull()) {
+    const uint8_t savedRead = doc["readStatusMask"] | 0x07;
+    activeState_.readStatusMask = (savedRead & 0x07) ? (savedRead & 0x07) : 0x07;
+    activeState_.showFinished = (activeState_.readStatusMask & 0x04) != 0;
+  } else {
+    activeState_.readStatusMask = activeState_.showFinished ? 0x07 : 0x03;
+  }
   activeState_.sortMode = static_cast<SortMode>(doc["sortMode"] | 0);
   activeState_.ascending = doc["ascending"] | true;
 
@@ -221,6 +230,7 @@ void Ao3FilterPanel::saveState() const {
   doc["explicitFilter"] = activeState_.explicitFilter;
   doc["statusMask"] = activeState_.statusMask;
   doc["showFinished"] = activeState_.showFinished;
+  doc["readStatusMask"] = activeState_.readStatusMask;
   doc["sortMode"] = static_cast<uint8_t>(activeState_.sortMode);
   doc["ascending"] = activeState_.ascending;
   doc["filterMode"] = static_cast<uint8_t>(filterMode_);
@@ -351,7 +361,14 @@ bool Ao3FilterPanel::passesFilter(const ViewEntry& v, const FilterHashes& h) con
     if (!(h.statusMask & entryBit)) return false;
   }
 
-  if (!h.showFinished && (v.flags & 0x02)) {
+  const uint8_t readMask = h.readStatusMask & 0x07;
+  if (readMask != 0 && readMask != 0x07) {
+    const uint8_t status = ao3EffectiveReadStatus(v.flags);
+    const uint8_t bit = static_cast<uint8_t>(1u << (status > 2 ? 0 : status));
+    if ((readMask & bit) == 0) return false;
+  }
+
+  if (!h.showFinished && ao3EffectiveReadStatus(v.flags) == 2) {
     return false;
   }
 
@@ -681,16 +698,21 @@ Ao3FilterPanel::LoopOutcome Ao3FilterPanel::loop() {
         activeState_ = pendingState_;
         activeSavedSearches_ = pendingSavedSearches_;
         state_ = State::CLOSED;
-        saveState();
 
         if ((activeState_.statusMask & 0x07) == 0) {
           activeState_.statusMask = 0x07;
         }
+        if ((activeState_.readStatusMask & 0x07) == 0) {
+          activeState_.readStatusMask = 0x07;
+        }
+        activeState_.showFinished = (activeState_.readStatusMask & 0x04) != 0;
+        saveState();
         const uint8_t prevStatus = (previous.statusMask & 0x07) ? (previous.statusMask & 0x07) : 0x07;
         const bool ratingStatusChanged =
             previous.explicitFilter != activeState_.explicitFilter ||
             prevStatus != activeState_.statusMask ||
-            previous.showFinished != activeState_.showFinished;
+            previous.showFinished != activeState_.showFinished ||
+            (previous.readStatusMask & 0x07) != (activeState_.readStatusMask & 0x07);
 
         const bool fandomChanged =
             strcmp(previous.fandom, activeState_.fandom) != 0 ||
@@ -871,8 +893,8 @@ void Ao3FilterPanel::renderOverlay() {
     }
 
     if (inChipsMode) {
-      // 4 scope chips: All, Title, Author, Series
-      static constexpr const char* kChipLabels[kChipCount] = {"All", "Title", "Author", "Series"};
+      // 5 scope chips: All, Title, Author, Series, Tags
+      static constexpr const char* kChipLabels[kChipCount] = {"All", "Title", "Author", "Series", "Tags"};
       const int pillY = barY + 4;
       const int pillH = barH - 8;
       const int textY = pillY + (pillH - renderer_.getLineHeight(UI_10_FONT_ID)) / 2;
@@ -935,7 +957,7 @@ void Ao3FilterPanel::renderOverlay() {
         drawBarIcon(X24IconBits, clearX, !clearPill);
 
         static constexpr const char* kScopePrefixes[kChipCount] = {
-            "", "[Title] ", "[Author] ", "[Series] "};
+            "", "[Title] ", "[Author] ", "[Series] ", "[Tags] "};
         char combined[160];
         size_t pos = 0;
         combined[0] = '\0';
@@ -974,7 +996,7 @@ void Ao3FilterPanel::renderOverlay() {
           renderer_.drawText(UI_10_FONT_ID, textX, textY, displayQuery.c_str(), !queryPill);
         }
       } else {
-        renderer_.drawText(UI_10_FONT_ID, textX, textY, "Search Title, Author or Series", true);
+        renderer_.drawText(UI_10_FONT_ID, textX, textY, "Search Title, Author, Series or Tags", true);
       }
 
       if (!searchSelected && !hasQuery) {
@@ -1072,7 +1094,17 @@ void Ao3FilterPanel::renderOverlay() {
     if (statusBits & 0x02) appendPart("WIPs");
     if (statusBits & 0x04) appendPart("One-Shots");
   }
-  if (!pendingState_.showFinished) {
+  const uint8_t readBits = pendingState_.readStatusMask & 0x07;
+  const bool readFiltered = (readBits != 0 && readBits != 0x07);
+  if (readFiltered) {
+    auto appendPart = [&](const char* part) {
+      if (!rsVal.empty()) rsVal += ", ";
+      rsVal += part;
+    };
+    if (readBits & 0x01) appendPart("Unread");
+    if (readBits & 0x02) appendPart("Reading");
+    if (readBits & 0x04) appendPart("Finished");
+  } else if (!pendingState_.showFinished) {
     if (!rsVal.empty()) rsVal += ", ";
     rsVal += "Hide Finished";
   }
@@ -1328,6 +1360,10 @@ void Ao3FilterPanel::closePicker() {
     if ((pendingState_.statusMask & 0x07) == 0) {
       pendingState_.statusMask = 0x07;
     }
+    if ((pendingState_.readStatusMask & 0x07) == 0) {
+      pendingState_.readStatusMask = 0x07;
+    }
+    pendingState_.showFinished = (pendingState_.readStatusMask & 0x04) != 0;
     overlayRowIndex_ = nextSelectableRow(overlayRowIndex_, +1);
   } else if (state_ == State::SAVED_SEARCH_PICKER) {
     overlayRowIndex_ = nextSelectableRow(overlayRowIndex_, +1);
@@ -1369,35 +1405,39 @@ void Ao3FilterPanel::launchPicker(State newState, int targetSelectedIndex) {
 }
 
 void Ao3FilterPanel::syncRatingStatusItems() {
-  if (pickerRowItems_.size() != 6) return;
+  if (pickerRowItems_.size() != 8) return;
   pickerRowItems_[0].toggleChecked = (pendingState_.explicitFilter == 1);
   pickerRowItems_[1].toggleChecked = (pendingState_.explicitFilter == 2);
   pickerRowItems_[2].toggleChecked = (pendingState_.statusMask & 0x01) != 0;
   pickerRowItems_[3].toggleChecked = (pendingState_.statusMask & 0x02) != 0;
   pickerRowItems_[4].toggleChecked = (pendingState_.statusMask & 0x04) != 0;
-  pickerRowItems_[5].toggleChecked = pendingState_.showFinished;
+  pickerRowItems_[5].toggleChecked = (pendingState_.readStatusMask & 0x01) != 0;
+  pickerRowItems_[6].toggleChecked = (pendingState_.readStatusMask & 0x02) != 0;
+  pickerRowItems_[7].toggleChecked = (pendingState_.readStatusMask & 0x04) != 0;
 }
 
 void Ao3FilterPanel::launchRatingStatusPicker() {
-  static constexpr const char* kLabels[6] = {
+  static constexpr const char* kLabels[8] = {
       "Explicit Only",
       "Exclude Explicit",
       "Completed",
       "WIPs",
       "One-Shots",
-      "Show Finished Reading",
+      "Unread",
+      "Reading",
+      "Finished",
   };
-  pickerItems_.assign(kLabels, kLabels + 6);
+  pickerItems_.assign(kLabels, kLabels + 8);
   pickerRowItems_.clear();
-  pickerRowItems_.resize(6);
-  for (int i = 0; i < 6; ++i) {
+  pickerRowItems_.resize(8);
+  for (int i = 0; i < 8; ++i) {
     pickerRowItems_[i].label = kLabels[i];
     pickerRowItems_[i].actionValue = static_cast<int16_t>(i);
     pickerRowItems_[i].toggle = true;
   }
   pickerRowItems_[0].sectionHeading = "Rating";
   pickerRowItems_[2].sectionHeading = "Status";
-  pickerRowItems_[5].sectionHeading = "Reading Status";
+  pickerRowItems_[5].sectionHeading = "Reading status";
   syncRatingStatusItems();
 
   pickerNav_.reset();
@@ -1452,6 +1492,7 @@ void Ao3FilterPanel::launchSavedSearchPicker() {
         case 3: pickerRowItems_[i].sectionHeading = "Series"; break;
         case 1: pickerRowItems_[i].sectionHeading = "Title"; break;
         case 0: pickerRowItems_[i].sectionHeading = "All"; break;
+        case 4: pickerRowItems_[i].sectionHeading = "Tags"; break;
         default: pickerRowItems_[i].sectionHeading = nullptr; break;
       }
     }
@@ -1493,9 +1534,14 @@ void Ao3FilterPanel::confirmPickerSelection(int selectedIndex) {
     } else if (selectedIndex == 4) {
       pendingState_.statusMask ^= 0x04;
     } else if (selectedIndex == 5) {
-      pendingState_.showFinished = !pendingState_.showFinished;
+      pendingState_.readStatusMask ^= 0x01;
+    } else if (selectedIndex == 6) {
+      pendingState_.readStatusMask ^= 0x02;
+    } else if (selectedIndex == 7) {
+      pendingState_.readStatusMask ^= 0x04;
     }
-    if (selectedIndex >= 0 && selectedIndex < 6) {
+    pendingState_.showFinished = (pendingState_.readStatusMask & 0x04) != 0;
+    if (selectedIndex >= 0 && selectedIndex < 8) {
       pickerNav_.selected = selectedIndex;
     }
     syncRatingStatusItems();

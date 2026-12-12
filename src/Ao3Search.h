@@ -11,10 +11,16 @@
 
 #include "Ao3ViewEntry.h"
 
-enum : uint8_t { SEARCH_TITLE = 1, SEARCH_AUTHOR = 2, SEARCH_SERIES = 4, SEARCH_ALL = 7 };
+enum : uint8_t {
+  SEARCH_TITLE = 1,
+  SEARCH_AUTHOR = 2,
+  SEARCH_SERIES = 4,
+  SEARCH_ALL = 7,
+  SEARCH_TAGS = 8
+};
 
-// Index matches chip order in Ao3FilterPanel: All, Title, Author, Series
-constexpr uint8_t kSearchFields[] = {SEARCH_ALL, SEARCH_TITLE, SEARCH_AUTHOR, SEARCH_SERIES};
+// Index matches chip order in Ao3FilterPanel: All, Title, Author, Series, Tags
+constexpr uint8_t kSearchFields[] = {SEARCH_ALL, SEARCH_TITLE, SEARCH_AUTHOR, SEARCH_SERIES, SEARCH_TAGS};
 
 // Fold src into out (NUL-terminated), returning length.
 // ASCII fast path matches library::fold(); non-ASCII falls back to library::fold().
@@ -52,7 +58,7 @@ struct SearchFilter {
   static SearchFilter from(const char* query, uint8_t scope) {
     SearchFilter s;
     s.needle = library::fold(query);
-    s.fields = kSearchFields[scope % 4];
+    s.fields = kSearchFields[scope % 5];
     return s;
   }
 
@@ -73,19 +79,23 @@ struct SearchFilter {
 };
 
 // OR within Author / Title / Series / All buckets; AND across buckets (and any future Tag filters).
+// tagMask bit i is set when filters[i] matched this book's tag-file line.
 inline bool matchesSearchFilters(const std::vector<SearchFilter>& filters,
-                                 const CompactIndexRecord& r) {
+                                 const CompactIndexRecord& r, uint32_t tagMask = 0) {
   bool hasAll = false, matchedAll = false;
   bool hasTitle = false, matchedTitle = false;
   bool hasAuthor = false, matchedAuthor = false;
   bool hasSeries = false, matchedSeries = false;
+  bool hasTags = false, matchedTags = false;
 
-  for (const auto& sf : filters) {
+  for (size_t i = 0; i < filters.size(); i++) {
+    const auto& sf = filters[i];
     if (!sf.active()) continue;
+    const bool tagHit = i < 32 && (tagMask & (1u << i)) != 0;
     switch (sf.fields) {
       case SEARCH_ALL:
         hasAll = true;
-        if (!matchedAll && sf.matches(r)) matchedAll = true;
+        if (!matchedAll && (sf.matches(r) || tagHit)) matchedAll = true;
         break;
       case SEARCH_TITLE:
         hasTitle = true;
@@ -99,8 +109,11 @@ inline bool matchesSearchFilters(const std::vector<SearchFilter>& filters,
         hasSeries = true;
         if (!matchedSeries && sf.matches(r)) matchedSeries = true;
         break;
+      case SEARCH_TAGS:
+        hasTags = true;
+        if (!matchedTags && tagHit) matchedTags = true;
+        break;
       default:
-        // Future multi-value scopes (e.g. tags) require every filter to match (AND)
         if (!sf.matches(r)) return false;
         break;
     }
@@ -110,5 +123,6 @@ inline bool matchesSearchFilters(const std::vector<SearchFilter>& filters,
   if (hasTitle && !matchedTitle) return false;
   if (hasAuthor && !matchedAuthor) return false;
   if (hasSeries && !matchedSeries) return false;
+  if (hasTags && !matchedTags) return false;
   return true;
 }
